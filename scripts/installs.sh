@@ -11,6 +11,8 @@
 #     other people's repos (found by GitHub search, so new ones show up by
 #     themselves), with replies since our last post. Open ones always show;
 #     closed ones only if they changed in the last $DAYS days.
+#  5. Our own repos: issues/PRs on our plugins that other people opened or
+#     replied in, flagging ones we haven't answered.
 # Set GH_TOKEN to avoid GitHub's anonymous rate limit (60 requests/hour).
 set -euo pipefail
 
@@ -137,11 +139,9 @@ for q in (f"author:{ME} {skip}", f"commenter:{ME} {skip}"):
 if not found:
     print("  none found (GitHub search can take a few minutes to index new posts)")
 
-hidden = 0
-for it in sorted(found.values(), key=lambda i: (i["state"] != "open", i["updated_at"]), reverse=False):
-    if it["state"] != "open" and it["updated_at"] < cutoff:
-        hidden += 1
-        continue
+def report(it, outsiders_only=False):
+    """Print one issue/PR and any replies since our last post. With
+    outsiders_only, skip threads nobody else has posted in (False if skipped)."""
     repo = it["repository_url"].split("/repos/", 1)[1]
     is_pr = "pull_request" in it
     comments = gh(it["comments_url"] + "?per_page=100")
@@ -154,6 +154,8 @@ for it in sorted(found.values(), key=lambda i: (i["state"] != "open", i["updated
     ours = [c["created_at"] for c in comments if c["user"]["login"] in US]
     if it["user"]["login"] in US:
         ours.append(it["created_at"])
+    if outsiders_only and it["user"]["login"] in US and all(c["user"]["login"] in US for c in comments):
+        return False
     last_ours = max(ours) if ours else ""
     replies = sorted((c for c in comments if c["user"]["login"] not in US and c["created_at"] > last_ours),
                      key=lambda c: c["created_at"])
@@ -169,8 +171,37 @@ for it in sorted(found.values(), key=lambda i: (i["state"] != "open", i["updated
         print(f"    → {len(replies)} new repl{'y' if len(replies) == 1 else 'ies'} since our last post ({last_ours[:10]}); "
               f"latest {last['user']['login']} {last['created_at'][:10]}: {snippet}")
         print(f"      {last['html_url']}")
-    else:
+    elif last_ours:
         print(f"    no replies since our last post ({last_ours[:10]})")
+    if it["user"]["login"] not in US and not last_ours:
+        print(f"    → opened by {it['user']['login']} {it['created_at'][:10]}, not answered yet: {it['html_url']}")
+    return True
+
+hidden = 0
+for it in sorted(found.values(), key=lambda i: (i["state"] != "open", i["updated_at"]), reverse=False):
+    if it["state"] != "open" and it["updated_at"] < cutoff:
+        hidden += 1
+        continue
+    report(it)
 if hidden:
     print(f"  ({hidden} older closed item{'s' if hidden != 1 else ''} not shown)")
+
+# -- our own repos ----------------------------------------------------------
+# Issues and PRs from other people on our plugins, and replies in threads we
+# opened. Open ones always show; closed ones only if active in the last $DAYS days.
+OURS = ("Ethros19/lyrion-kexp", "Ethros19/lyrion-mixcloud", "Ethros19/lyrion-youtube")
+print(f"\nOur own repos (threads with other people; closed ones only if active in the last {RECENT} days):")
+for repo in OURS:
+    items = {}
+    for q in ("state=open", f"state=all&since={cutoff}"):
+        got = gh(f"repos/{repo}/issues?per_page=100&{q}")
+        if isinstance(got, dict):
+            print(f"  {repo}: unavailable ({got.get('_error')})")
+            break
+        for it in got or []:
+            items[it["html_url"]] = it
+    shown = sum(bool(report(it, outsiders_only=True))
+                for it in sorted(items.values(), key=lambda i: (i["state"] != "open", i["updated_at"])))
+    if not shown:
+        print(f"  {repo}: nothing new")
 PY
